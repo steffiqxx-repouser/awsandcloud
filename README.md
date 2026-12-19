@@ -1,0 +1,175 @@
+# AWS and Cloud Operations Scripts
+
+This repository contains shell and CloudFormation examples for monitoring AWS
+workloads, checking application deployments, and deploying EC2 instances behind
+an Application Load Balancer.
+
+## Repository contents
+
+| File | Purpose |
+| --- | --- |
+| [`alb-ec2-fast-health.yaml`](alb-ec2-fast-health.yaml) | CloudFormation template for an internet-facing Application Load Balancer, EC2 Auto Scaling group, security groups, health checks, and target deregistration delay. |
+| [`alb-target-health-watch.sh`](alb-target-health-watch.sh) | Polls the health of every target in an ELBv2 target group and prints state, reason, and description. |
+| [`ec2-memory-check-user-data.sh`](ec2-memory-check-user-data.sh) | EC2 user-data script that installs a memory-check service and seven-day systemd timer. |
+| [`predeploy-check.sh`](predeploy-check.sh) | Runs Spring Boot build/tests, SonarQube quality-gate, GitHub Actions history, and CloudFormation validation checks before deployment. |
+| [`request-spike-check.sh`](request-spike-check.sh) | Compares consecutive two-hour CloudWatch request sums for AWS and Kubernetes metrics and reports spikes. |
+| [`PREDEPLOY.md`](PREDEPLOY.md) | Detailed predeployment and fast-health-configuration examples. |
+
+## Prerequisites
+
+Requirements vary by script:
+
+- Bash and standard Unix utilities
+- AWS CLI for scripts that use AWS APIs
+- Configured AWS credentials with the permissions required by the selected operation
+- Python 3 for `predeploy-check.sh`
+- Java and Maven or Gradle for `predeploy-check.sh`
+- GitHub CLI (`gh`) and Actions-read permission for `predeploy-check.sh`
+- SonarQube access and a token that can read project quality-gate status
+- `systemd` on an EC2 Linux instance for the memory-check timer
+
+Configure AWS CLI credentials using environment variables, an AWS profile, or
+instance/task IAM credentials. Do not commit access keys or tokens.
+
+## Monitor ALB target health
+
+Deploy [`alb-ec2-fast-health.yaml`](alb-ec2-fast-health.yaml) with an existing
+VPC, at least two public subnets for the load balancer, private or public
+instance subnets, and an AMI that serves the application:
+
+```bash
+aws cloudformation deploy \
+  --template-file alb-ec2-fast-health.yaml \
+  --stack-name fast-ec2-alb \
+  --parameter-overrides \
+    VpcId=vpc-0123456789abcdef0 \
+    PublicSubnets=subnet-11111111,subnet-22222222 \
+    InstanceSubnets=subnet-33333333,subnet-44444444 \
+    ImageId=ami-0123456789abcdef0 \
+    ApplicationPort=8080 \
+    HealthCheckPath=/health
+```
+
+The template uses HTTP health checks every five seconds, two successes for
+healthy status, two failures for unhealthy status, ELB-based Auto Scaling
+health checks, and a 10-second deregistration delay by default.
+
+Read the target group ARN from the stack output and pass it to the watcher:
+
+```bash
+TARGET_GROUP_ARN="$(aws cloudformation describe-stacks \
+  --stack-name fast-ec2-alb \
+  --query 'Stacks[0].Outputs[?OutputKey==`TargetGroupArn`].OutputValue' \
+  --output text)"
+
+./alb-target-health-watch.sh \
+  --target-group-arn "$TARGET_GROUP_ARN" \
+  --interval-seconds 5
+```
+
+The AWS identity needs `elasticloadbalancing:DescribeTargetHealth`.
+
+## Install the EC2 memory check
+
+Use the script as EC2 instance user data when the instance is launched:
+
+```bash
+aws ec2 run-instances \
+  --image-id ami-0123456789abcdef0 \
+  --instance-type t3.micro \
+  --key-name my-key \
+  --user-data file://ec2-memory-check-user-data.sh \
+  # Add networking, IAM, security group, and other launch parameters.
+```
+
+The user-data script:
+
+- Creates `/usr/local/sbin/ec2-memory-check.sh`
+- Creates `ec2-memory-check.service`
+- Enables `ec2-memory-check.timer`
+- Logs checks to `/var/log/ec2-memory-check.log`
+
+The timer starts checking seven days after boot and then every seven days of
+uptime. The check reports `ALERT` at 80 percent memory usage or higher and
+`OK` below that threshold. Root access is required because the script writes
+under `/usr/local`, `/etc/systemd`, and `/var/log`.
+
+The threshold is fixed in the script and can be changed at installation time by
+editing the `threshold=80` line in
+`ec2-memory-check-user-data.sh`.
+
+## Check for request spikes
+
+Before running the spike detector, replace the placeholders in
+`request-spike-check.sh`:
+
+```bash
+CLOUD_DIMENSIONS=("Name=LoadBalancer,Value=app/REPLACE_WITH_LOAD_BALANCER")
+K8S_NAMESPACE="REPLACE_WITH_K8S_METRIC_NAMESPACE"
+K8S_METRIC="REPLACE_WITH_K8S_REQUEST_METRIC"
+K8S_DIMENSIONS=("Name=ClusterName,Value=REPLACE_WITH_CLUSTER")
+```
+
+The cloud dimension should match the ALB dimension from the AWS
+`AWS/ApplicationELB` `RequestCount` metric. The Kubernetes settings should match
+a custom CloudWatch metric published by the cluster.
+
+Run it with AWS credentials that allow `cloudwatch:GetMetricStatistics`:
+
+```bash
+./request-spike-check.sh
+```
+
+The script uses two completed, UTC-aligned two-hour windows. It reports `SPIKE`
+when the increase is at least 100 requests and the latest sum is at least 1.5
+times the previous sum.
+
+## Run predeployment checks
+
+`predeploy-check.sh` is a deployment gate; it validates existing inputs and
+build state but does not deploy infrastructure.
+
+It performs these checks:
+
+1. Detects Maven or Gradle and runs `clean verify` or `clean build`
+2. Requires at least one Java test report and at least one executed test
+3. Queries SonarQube for a passing project quality gate
+4. Finds an earlier successful GitHub Actions run for the configured workflow
+   and branch
+5. Calls CloudFormation template validation and summary APIs
+
+Run it from the application checkout:
+
+```bash
+APP_DIR=/path/to/spring-boot-app \
+CFN_TEMPLATE_FILE=infra/application.yaml \
+SONAR_HOST_URL=https://sonarqube.example.com \
+SONAR_TOKEN="$SONAR_TOKEN" \
+SONAR_PROJECT_KEY=my-spring-boot-app \
+PREVIOUS_BUILD_WORKFLOW="Build" \
+PREVIOUS_BUILD_BRANCH=main \
+GITHUB_REPOSITORY=owner/repository \
+GITHUB_RUN_ID=123456 \
+./predeploy-check.sh
+```
+
+In GitHub Actions, `GITHUB_REPOSITORY`, `GITHUB_RUN_ID`, `GITHUB_WORKFLOW`,
+and `GITHUB_REF_NAME` are supplied automatically.
+
+The runner needs:
+
+- Maven/Gradle or their wrappers
+- Java
+- Python 3
+- `curl`
+- GitHub CLI (`gh`)
+- AWS CLI (`aws`)
+- AWS CloudFormation validation permission
+- GitHub Actions-read permission
+- SonarQube quality-gate-read permission
+
+Store credentials in CI secrets or environment variables. No credential values
+need to be committed to the repository.
+
+See [`PREDEPLOY.md`](PREDEPLOY.md) for the original usage examples and deployment
+details.
