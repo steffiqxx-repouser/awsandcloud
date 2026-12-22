@@ -10,6 +10,7 @@ an Application Load Balancer.
 | --- | --- |
 | [`alb-ec2-fast-health.yaml`](alb-ec2-fast-health.yaml) | CloudFormation template for an internet-facing Application Load Balancer, EC2 Auto Scaling group, security groups, health checks, and target deregistration delay. |
 | [`alb-target-health-watch.sh`](alb-target-health-watch.sh) | Polls the health of every target in an ELBv2 target group and prints state, reason, and description. |
+| [`ec2-java25-tomcat-docker-user-data.sh`](ec2-java25-tomcat-docker-user-data.sh) | EC2 user-data script that installs Java 25, Apache Tomcat, and Docker on Amazon Linux 2023. |
 | [`ec2-memory-check-user-data.sh`](ec2-memory-check-user-data.sh) | EC2 user-data script that installs a memory-check service and seven-day systemd timer. |
 | [`predeploy-check.sh`](predeploy-check.sh) | Runs Spring Boot build/tests, SonarQube quality-gate, GitHub Actions history, and CloudFormation validation checks before deployment. |
 | [`request-spike-check.sh`](request-spike-check.sh) | Compares consecutive two-hour CloudWatch request sums for AWS and Kubernetes metrics and reports spikes. |
@@ -27,9 +28,29 @@ Requirements vary by script:
 - GitHub CLI (`gh`) and Actions-read permission for `predeploy-check.sh`
 - SonarQube access and a token that can read project quality-gate status
 - `systemd` on an EC2 Linux instance for the memory-check timer
+- Amazon Linux 2023 and outbound access to its package repositories and Apache downloads for `ec2-java25-tomcat-docker-user-data.sh`
 
 Configure AWS CLI credentials using environment variables, an AWS profile, or
 instance/task IAM credentials. Do not commit access keys or tokens.
+
+## Install Java 25, Tomcat, and Docker on EC2
+
+The user-data script supports Amazon Linux 2023. In the EC2 launch wizard,
+select an Amazon Linux 2023 AMI, expand **Advanced details**, and paste the full
+contents of [`ec2-java25-tomcat-docker-user-data.sh`](ec2-java25-tomcat-docker-user-data.sh)
+into the **User data** field. The instance needs outbound access to the Amazon
+Linux package repositories and Apache's archive site during its first boot.
+
+The script installs Amazon Corretto 25, Docker, and Apache Tomcat 10.1.42. It
+verifies Tomcat's published SHA-512 checksum, creates a dedicated `tomcat`
+service account, and enables both the Docker and Tomcat systemd services.
+Tomcat listens on port 8080; add an inbound security-group rule for that port
+only if clients need access, and restrict the source to trusted networks. The
+script does not expose the Docker daemon over the network.
+
+To select another Tomcat 10.1.x release, edit the `TOMCAT_VERSION` default near
+the top of the user-data script. For command-line launches, pass the same script
+with `--user-data file://ec2-java25-tomcat-docker-user-data.sh`.
 
 ## Monitor ALB target health
 
