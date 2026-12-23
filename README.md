@@ -12,6 +12,7 @@ an Application Load Balancer.
 | [`alb-target-health-watch.sh`](alb-target-health-watch.sh) | Polls the health of every target in an ELBv2 target group and prints state, reason, and description. |
 | [`ec2-java25-tomcat-docker-user-data.sh`](ec2-java25-tomcat-docker-user-data.sh) | EC2 user-data script that installs Java 25, Apache Tomcat, and Docker on Amazon Linux 2023. |
 | [`ec2-memory-check-user-data.sh`](ec2-memory-check-user-data.sh) | EC2 user-data script that installs a memory-check service and seven-day systemd timer. |
+| [`spring-boot-log-cleanup.sh`](spring-boot-log-cleanup.sh) | Removes Spring Boot log files older than a configurable retention period from an EC2 log directory. |
 | [`predeploy-check.sh`](predeploy-check.sh) | Runs Spring Boot build/tests, SonarQube quality-gate, GitHub Actions history, and CloudFormation validation checks before deployment. |
 | [`request-spike-check.sh`](request-spike-check.sh) | Compares consecutive two-hour CloudWatch request sums for AWS and Kubernetes metrics and reports spikes. |
 | [`PREDEPLOY.md`](PREDEPLOY.md) | Detailed predeployment and fast-health-configuration examples. |
@@ -118,6 +119,28 @@ under `/usr/local`, `/etc/systemd`, and `/var/log`.
 The threshold is fixed in the script and can be changed at installation time by
 editing the `threshold=80` line in
 `ec2-memory-check-user-data.sh`.
+
+## Clean up Spring Boot logs on EC2
+
+Run [`spring-boot-log-cleanup.sh`](spring-boot-log-cleanup.sh) with the
+application's log directory. It removes regular files named `*.log` or
+`*.log.*` whose modification time is older than 15 days; use `--dry-run` to
+preview the files first:
+
+```bash
+./spring-boot-log-cleanup.sh \
+  --log-dir /var/log/my-spring-boot-app \
+  --retention-days 15 \
+  --dry-run
+```
+
+Omit `--dry-run` to delete the listed files. To run the cleanup daily at 02:00
+with cron, add an entry like the following, adjusting the script and log paths
+and running it as a user that can remove those logs:
+
+```cron
+0 2 * * * /path/to/spring-boot-log-cleanup.sh --log-dir /var/log/my-spring-boot-app --retention-days 15
+```
 
 ## Check for request spikes
 
